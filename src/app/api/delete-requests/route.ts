@@ -90,6 +90,29 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    // Extra safety validations for DeliveryOrder
+    if (targetModel === "DeliveryOrder") {
+      const deliveryOrder = await prisma.deliveryOrder.findUnique({
+        where: { id: targetId },
+        include: { pickingItems: true },
+      });
+      if (!deliveryOrder) {
+        return NextResponse.json({ error: "Delivery Order not found." }, { status: 404 });
+      }
+      const hasShippedItems = deliveryOrder.pickingItems.some(
+        (pi) => pi.status === "shipped" || (pi.pickedQty ?? 0) > 0
+      );
+      if (hasShippedItems) {
+        return NextResponse.json(
+          {
+            error:
+              "Cannot request deletion: this Delivery Order has already been picked/shipped. Please unpick the items first if the goods are still in the warehouse.",
+          },
+          { status: 400 }
+        );
+      }
+    }
+
     const request = await (prisma as any).deleteRequest.create({
       data: {
         targetModel,

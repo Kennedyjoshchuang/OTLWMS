@@ -93,48 +93,40 @@ export async function PATCH(
         include: { pickingItems: true }
       });
       if (DO) {
-        // Delete all DOPickingItems (and restore stock if shipped)
-        for (const pi of DO.pickingItems) {
-          if (pi.status === "shipped") {
-            const qtyRestored = pi.pickedQty ?? pi.requiredQty;
-            const stock = await prisma.stockLedger.findUnique({
-              where: { id: pi.stockLedgerId },
-              include: { product: true }
-            });
-            if (stock) {
-              const sizeLiter = stock.product?.sizeLiter || 0;
-              const addedLiter = qtyRestored * sizeLiter;
-              
-              await prisma.stockLedger.update({
-                where: { id: pi.stockLedgerId },
-                data: {
-                  quantity: { increment: qtyRestored },
-                  quantityLiter: { increment: addedLiter }
-                }
-              });
-            }
-            await prisma.deliveryTicketItem.update({
-              where: { id: pi.dtItemId },
-              data: { deliveredQty: { decrement: qtyRestored } }
-            });
-          } else if (pi.status === "pending") {
-            const stock = await prisma.stockLedger.findUnique({
-              where: { id: pi.stockLedgerId }
-            });
-            if (stock) {
-              const newReservedQty = Math.max(0, stock.reservedQty - pi.requiredQty);
-              await prisma.stockLedger.update({
-                where: { id: stock.id },
-                data: {
-                  reservedQty: newReservedQty,
-                  isReserved: newReservedQty > 0
-                }
-              });
-            }
-          }
-          await prisma.dOPickingItem.delete({ where: { id: pi.id } });
+        const hasShippedItems = DO.pickingItems.some(
+          (pi) => pi.status === "shipped" || (pi.pickedQty ?? 0) > 0
+        );
+        if (hasShippedItems) {
+          return NextResponse.json(
+            {
+              error:
+                "Cannot approve deletion: this Delivery Order has already been picked/shipped. Unpick the items first if the goods are still in the warehouse.",
+            },
+            { status: 400 }
+          );
         }
-        await prisma.deliveryOrder.delete({ where: { id: targetId } });
+
+        await prisma.$transaction(async (tx) => {
+          for (const pi of DO.pickingItems) {
+            if (pi.status === "pending") {
+              const stock = await tx.stockLedger.findUnique({
+                where: { id: pi.stockLedgerId }
+              });
+              if (stock) {
+                const newReservedQty = Math.max(0, stock.reservedQty - pi.requiredQty);
+                await tx.stockLedger.update({
+                  where: { id: stock.id },
+                  data: {
+                    reservedQty: newReservedQty,
+                    isReserved: newReservedQty > 0
+                  }
+                });
+              }
+            }
+            await tx.dOPickingItem.delete({ where: { id: pi.id } });
+          }
+          await tx.deliveryOrder.delete({ where: { id: targetId } });
+        });
       }
 
     } else if (targetModel === "DeliveryTicket") {
