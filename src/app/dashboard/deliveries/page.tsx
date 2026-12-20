@@ -25,6 +25,7 @@ export default async function DeliveriesPage() {
             dtNumber: true,
             deliverToName: true,
             deliverToAddress: true,
+            delnoteNumber: true,
           },
         },
         pickingItems: { select: { id: true } },

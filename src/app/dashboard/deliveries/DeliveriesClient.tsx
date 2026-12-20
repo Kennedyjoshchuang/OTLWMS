@@ -5,9 +5,9 @@ import Link from "next/link";
 import {
   Truck, MapPin, Clock, CheckCircle2, Loader2, Search,
   Package, RotateCcw, ChevronRight, User, AlertCircle, Send,
-  UserCheck, AlertTriangle
+  UserCheck, AlertTriangle, CalendarDays, FileText
 } from "lucide-react";
-import { formatDateTime } from "@/lib/utils";
+import { formatDate, formatDateTime } from "@/lib/utils";
 import { useLanguage } from "@/lib/i18n/LanguageContext";
 import {
   Dialog,
@@ -36,6 +36,7 @@ interface DeliveryOrder {
   driverId?: string | null;
   vehicleNo?: string | null;
   helperName?: string | null;
+  deliveryDate?: string | null;
   customer: { name: string };
   driver: { fullName: string } | null;
   picker: { fullName: string } | null;
@@ -43,6 +44,7 @@ interface DeliveryOrder {
     dtNumber: string;
     deliverToName: string | null;
     deliverToAddress: string | null;
+    delnoteNumber?: string | null;
   } | null;
   pickingItems: { id: string }[];
 }
@@ -76,6 +78,25 @@ export default function DeliveriesClient({
   // Warning modal state
   const [warningOrder, setWarningOrder] = useState<DeliveryOrder | null>(null);
 
+  // Delivery confirmation modal (delivery date + delivery ticket number are required)
+  const todayWita = () =>
+    new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Makassar" }); // YYYY-MM-DD
+  const [deliverOrder, setDeliverOrder] = useState<DeliveryOrder | null>(null);
+  const [deliverDate, setDeliverDate] = useState("");
+  const [deliverTicketNo, setDeliverTicketNo] = useState("");
+  const [deliverError, setDeliverError] = useState("");
+
+  const openDeliverModal = (order: DeliveryOrder) => {
+    setDeliverOrder(order);
+    setDeliverDate(
+      order.deliveryDate
+        ? new Date(order.deliveryDate).toLocaleDateString("en-CA", { timeZone: "Asia/Makassar" })
+        : todayWita()
+    );
+    setDeliverTicketNo(order.deliveryTicket?.delnoteNumber || "");
+    setDeliverError("");
+  };
+
   const isDriver = currentUserRole === "driver";
 
   const filtered = orders.filter(
@@ -85,7 +106,8 @@ export default function DeliveriesClient({
       o.customer.name.toLowerCase().includes(search.toLowerCase()) ||
       o.destination.toLowerCase().includes(search.toLowerCase()) ||
       (o.vehicleNo || "").toLowerCase().includes(search.toLowerCase()) ||
-      (o.helperName || "").toLowerCase().includes(search.toLowerCase())
+      (o.helperName || "").toLowerCase().includes(search.toLowerCase()) ||
+      (o.deliveryTicket?.delnoteNumber || "").toLowerCase().includes(search.toLowerCase())
   );
 
   const pickedOrders = filtered.filter((o) => o.status === "delivered");
@@ -149,16 +171,40 @@ export default function DeliveriesClient({
       return;
     }
 
+    // Driver must enter delivery date + delivery ticket number before delivering
+    setWarningOrder(null);
+    openDeliverModal(order);
+  };
+
+  const submitDelivered = async () => {
+    const order = deliverOrder;
+    if (!order) return;
+    const orderId = order.id;
+    const ticketNo = deliverTicketNo.trim();
+    if (!deliverDate) {
+      setDeliverError(language === "id" ? "Tanggal pengiriman wajib diisi." : "Delivery date is required.");
+      return;
+    }
+    if (!ticketNo) {
+      setDeliverError(language === "id" ? "Nomor surat jalan wajib diisi." : "Delivery ticket number is required.");
+      return;
+    }
+
     setLoadingId(orderId);
+    setDeliverError("");
     try {
       const res = await fetch(`/api/delivery-orders/${orderId}/mark-delivered`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ driverId: order.driverId || currentUserId }),
+        body: JSON.stringify({
+          driverId: order.driverId || currentUserId,
+          deliveryDate: deliverDate,
+          deliveryTicketNo: ticketNo,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
-        alert(data.error || "Failed to mark as delivered.");
+        setDeliverError(data.error || "Failed to mark as delivered.");
         return;
       }
 
@@ -166,10 +212,19 @@ export default function DeliveriesClient({
       setOrders((prev) =>
         prev.map((o) =>
           o.id === orderId
-            ? { ...o, status: "on_delivery", shippedAt: new Date().toISOString() }
+            ? {
+                ...o,
+                status: "on_delivery",
+                shippedAt: new Date().toISOString(),
+                deliveryDate: data.deliveryOrder?.deliveryDate ?? o.deliveryDate,
+                deliveryTicket: o.deliveryTicket
+                  ? { ...o.deliveryTicket, delnoteNumber: ticketNo }
+                  : o.deliveryTicket,
+              }
             : o
         )
       );
+      setDeliverOrder(null);
 
       // Auto-generate invoice for the linked Delivery Ticket
       if (order?.deliveryTicketId) {
@@ -185,10 +240,9 @@ export default function DeliveriesClient({
       }
     } catch (err) {
       console.error(err);
-      alert("An error occurred.");
+      setDeliverError("An error occurred.");
     } finally {
       setLoadingId(null);
-      setWarningOrder(null);
     }
   };
 
@@ -303,6 +357,24 @@ export default function DeliveriesClient({
                 </span>
                 <span className="font-semibold text-slate-700 dark:text-zinc-200">
                   {order.helperName || "-"}
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between border-t border-slate-200/70 dark:border-zinc-700 pt-1.5">
+                <span className="text-slate-400 dark:text-zinc-400 font-medium flex items-center gap-1">
+                  <CalendarDays className="w-3.5 h-3.5" /> {language === "id" ? "Tgl Kirim" : "Delivery Date"}:
+                </span>
+                <span className="font-semibold text-slate-700 dark:text-zinc-200">
+                  {order.deliveryDate ? formatDate(order.deliveryDate) : "-"}
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400 dark:text-zinc-400 font-medium flex items-center gap-1">
+                  <FileText className="w-3.5 h-3.5" /> {language === "id" ? "No. Surat Jalan" : "Delivery Ticket No."}:
+                </span>
+                <span className="font-semibold font-mono text-slate-700 dark:text-zinc-200">
+                  {order.deliveryTicket?.delnoteNumber || "-"}
                 </span>
               </div>
             </div>
@@ -602,6 +674,78 @@ export default function DeliveriesClient({
               className="w-full sm:w-auto px-3 py-2 text-xs font-medium text-slate-500 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-800 rounded-xl transition-colors"
             >
               {t('deliveries.warning.cancel')}
+            </button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Confirm Delivery Modal — delivery date + delivery ticket number required */}
+      <Dialog open={Boolean(deliverOrder)} onOpenChange={(open) => { if (!open && !loadingId) setDeliverOrder(null); }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Send className="w-5 h-5 text-emerald-600" />
+              {language === "id" ? "Konfirmasi Pengiriman" : "Confirm Delivery"}
+            </DialogTitle>
+            <DialogDescription>
+              {language === "id"
+                ? "Isi tanggal pengiriman dan nomor surat jalan sebelum menandai terkirim."
+                : "Enter the delivery date and delivery ticket number before marking as delivered."}{" "}
+              <strong className="font-mono text-slate-800 dark:text-zinc-200">{deliverOrder?.doNumber}</strong>
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 mt-2">
+            <div>
+              <label htmlFor="deliver-date" className="block text-xs font-semibold text-slate-600 dark:text-zinc-300 uppercase tracking-wide mb-1.5">
+                {language === "id" ? "Tanggal Pengiriman" : "Delivery Date"} *
+              </label>
+              <input
+                id="deliver-date"
+                type="date"
+                value={deliverDate}
+                onChange={(e) => setDeliverDate(e.target.value)}
+                required
+                className="w-full border dark:border-zinc-700 rounded-xl px-3 py-2.5 text-sm bg-slate-50 dark:bg-zinc-800 text-slate-800 dark:text-zinc-100 focus:ring-2 focus:ring-primary focus:border-transparent outline-none"
+              />
+            </div>
+            <div>
+              <label htmlFor="deliver-ticket" className="block text-xs font-semibold text-slate-600 dark:text-zinc-300 uppercase tracking-wide mb-1.5">
+                {language === "id" ? "No. Surat Jalan" : "Delivery Ticket No."} *
+              </label>
+              <input
+                id="deliver-ticket"
+                type="text"
+                value={deliverTicketNo}
+                onChange={(e) => setDeliverTicketNo(e.target.value)}
+                maxLength={100}
+                placeholder={language === "id" ? "cth. SJ-2026-00123" : "e.g. SJ-2026-00123"}
+                required
+                className="w-full border dark:border-zinc-700 rounded-xl px-3 py-2.5 text-sm font-mono bg-slate-50 dark:bg-zinc-800 text-slate-800 dark:text-zinc-100 focus:ring-2 focus:ring-primary focus:border-transparent outline-none"
+              />
+            </div>
+            {deliverError && (
+              <p className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2 flex items-center gap-1.5">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" /> {deliverError}
+              </p>
+            )}
+          </div>
+
+          <DialogFooter className="flex-col sm:flex-row gap-2 mt-4">
+            <button
+              onClick={() => setDeliverOrder(null)}
+              disabled={Boolean(loadingId)}
+              className="w-full sm:w-auto px-4 py-2 text-xs font-medium text-slate-500 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-800 rounded-xl transition-colors"
+            >
+              {language === "id" ? "Batal" : "Cancel"}
+            </button>
+            <button
+              onClick={submitDelivered}
+              disabled={Boolean(loadingId) || !deliverDate || !deliverTicketNo.trim()}
+              className="w-full sm:w-auto px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed rounded-xl transition-colors flex items-center justify-center gap-1.5"
+            >
+              {loadingId === deliverOrder?.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+              {language === "id" ? "Tandai Terkirim" : "Mark as Delivered"}
             </button>
           </DialogFooter>
         </DialogContent>
