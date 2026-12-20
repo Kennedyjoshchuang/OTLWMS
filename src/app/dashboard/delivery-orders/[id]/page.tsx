@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { batchMatches, preferBatchFirst } from "@/lib/batch";
 import { notFound } from "next/navigation";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
@@ -71,7 +72,8 @@ export default async function DODetailPage({
         ...item,
         pickedQty,
         deliveredQty: item.deliveredQty ?? 0,
-        availableStock: stockEntries.map((s) => {
+        // Display order: the batch chosen on the pick list first, then FIFO (oldest first).
+        availableStock: preferBatchFirst(stockEntries, item.lotBatchNo).map((s) => {
           // How much was reserved by THIS DO at this specific stock ledger
           const reservedByThisDO = pendingForThisDO
             .filter((pi) => pi.stockLedgerId === s.id)
@@ -87,6 +89,11 @@ export default async function DODetailPage({
             rackCode: s.palletPosition.rack.rackCode,
             rackName: s.palletPosition.rack.rackName,
             batchNumber: s.batchNumber,
+            // Display only: is this the batch chosen on the pick list, and how much did create-DO reserve here for this line
+            isPreferredBatch: batchMatches(s.batchNumber, item.lotBatchNo),
+            plannedQty: pendingForThisDO
+              .filter((pi) => pi.stockLedgerId === s.id && pi.dtItemId === item.id)
+              .reduce((sum, pi) => sum + pi.requiredQty, 0),
             availableQty,
             totalQty: s.quantity,
             inboundDate: s.inboundDate.toISOString(),

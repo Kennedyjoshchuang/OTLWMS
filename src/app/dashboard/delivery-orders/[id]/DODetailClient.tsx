@@ -16,6 +16,8 @@ interface AvailableStock {
   rackCode: string;
   rackName: string;
   batchNumber: string | null;
+  isPreferredBatch?: boolean;
+  plannedQty?: number;
   availableQty: number;
   totalQty: number;
   inboundDate: string;
@@ -74,6 +76,19 @@ interface PageData {
 }
 
 /* ─── Helper ─────────────────────────────────────────────── */
+function BatchTag({ batch, preferred, size = "xs" }: { batch: string | null; preferred?: boolean; size?: "xs" | "sm" }) {
+  if (!batch) return <span className="text-slate-300 italic text-xs">No batch</span>;
+  return (
+    <span
+      className={`inline-flex items-center gap-1 font-mono font-bold rounded-md border whitespace-nowrap ${
+        size === "sm" ? "text-xs px-2.5 py-1" : "text-[11px] px-2 py-0.5"
+      } ${preferred ? "bg-blue-600 border-blue-600 text-white" : "bg-blue-50 border-blue-100 text-blue-700"}`}
+    >
+      {batch}
+    </span>
+  );
+}
+
 function formatDate(d: string | null) {
   if (!d) return "—";
   return new Date(d).toLocaleDateString("id-ID", {
@@ -443,6 +458,24 @@ export default function DODetailClient({ data }: { data: PageData }) {
                       <span className="font-bold text-slate-800 font-mono text-sm">{item.productCode}</span>
                     </div>
                     <p className="text-xs text-slate-500 mt-0.5">{item.productName || "—"}</p>
+                    {(() => {
+                      const chosen = item.availableStock.find((st) => st.isPreferredBatch);
+                      if (chosen) {
+                        return (
+                          <p className="text-[11px] text-blue-700 mt-1 flex items-center gap-1.5">
+                            Outbound first: <BatchTag batch={chosen.batchNumber} preferred />
+                          </p>
+                        );
+                      }
+                      if (item.lotBatchNo) {
+                        return (
+                          <p className="text-[11px] text-slate-400 mt-1">
+                            Pick list batch {item.lotBatchNo} not in stock — oldest stock first
+                          </p>
+                        );
+                      }
+                      return null;
+                    })()}
                   </div>
                 </div>
 
@@ -487,15 +520,23 @@ export default function DODetailClient({ data }: { data: PageData }) {
                           const maxAllowed = Math.min(stock.availableQty, Math.max(0, itemRemaining));
 
                           return (
-                            <div key={stock.stockLedgerId} className="p-4 space-y-3 hover:bg-indigo-50/10 transition-colors">
+                            <div key={stock.stockLedgerId} className={`p-4 space-y-3 transition-colors ${stock.isPreferredBatch ? "bg-blue-50/60" : "hover:bg-indigo-50/10"}`}>
                               <div className="flex justify-between items-start">
                                 <div className="space-y-1">
                                   <span className="inline-flex items-center gap-1.5 bg-indigo-50 border border-indigo-200 text-indigo-700 text-xs font-bold font-mono px-3 py-1.5 rounded-lg">
                                     <MapPin className="w-3 h-3" />
                                     {stock.positionCode}
                                   </span>
+                                  <div className="mt-1.5 flex items-center gap-1.5">
+                                    <span className="text-[10px] text-slate-400 font-semibold uppercase">Batch</span>
+                                    <BatchTag batch={stock.batchNumber} preferred={stock.isPreferredBatch} />
+                                    {stock.isPreferredBatch && <span className="text-[10px] font-bold text-blue-700">★ First</span>}
+                                  </div>
                                   <div className="text-xs text-slate-500 mt-1">
                                     <p className="text-slate-500">Inbound: {formatDate(stock.inboundDate)}</p>
+                                    {(stock.plannedQty ?? 0) > 0 && (
+                                      <p className="text-emerald-700 font-semibold">Reserved for this order: {stock.plannedQty}</p>
+                                    )}
                                   </div>
                                 </div>
                                 <div className="text-right">
@@ -566,6 +607,7 @@ export default function DODetailClient({ data }: { data: PageData }) {
                           <thead className="bg-slate-50 text-xs font-semibold text-slate-500 uppercase border-b border-slate-100">
                             <tr>
                               <th className="px-5 py-3 text-left">Lokasi Rack</th>
+                              <th className="px-5 py-3 text-left">Batch</th>
                               <th className="px-5 py-3 text-left">Inbound Date</th>
                               <th className="px-5 py-3 text-right">Stok Tersedia</th>
                               <th className="px-5 py-3 text-center">Qty Ambil</th>
@@ -581,7 +623,7 @@ export default function DODetailClient({ data }: { data: PageData }) {
                               const maxAllowed = Math.min(stock.availableQty, Math.max(0, itemRemaining));
 
                               return (
-                                <tr key={stock.stockLedgerId} className="hover:bg-indigo-50/30 transition-colors">
+                                <tr key={stock.stockLedgerId} className={`transition-colors ${stock.isPreferredBatch ? "bg-blue-50/60 hover:bg-blue-50" : "hover:bg-indigo-50/30"}`}>
                                   {/* Location Badge */}
                                   <td className="px-5 py-3">
                                     <span className="inline-flex items-center gap-1.5 bg-indigo-50 border border-indigo-200 text-indigo-700 text-xs font-bold font-mono px-3 py-1.5 rounded-lg">
@@ -590,9 +632,20 @@ export default function DODetailClient({ data }: { data: PageData }) {
                                     </span>
                                   </td>
 
+                                  {/* Batch */}
+                                  <td className="px-5 py-3">
+                                    <div className="flex items-center gap-1.5">
+                                      <BatchTag batch={stock.batchNumber} preferred={stock.isPreferredBatch} />
+                                      {stock.isPreferredBatch && <span className="text-[10px] font-bold text-blue-700 whitespace-nowrap">★ First</span>}
+                                    </div>
+                                  </td>
+
                                   {/* Inbound Date */}
                                   <td className="px-5 py-3">
                                     <p className="text-xs text-slate-700">{formatDate(stock.inboundDate)}</p>
+                                    {(stock.plannedQty ?? 0) > 0 && (
+                                      <p className="text-[11px] text-emerald-700 font-semibold mt-0.5">Reserved: {stock.plannedQty}</p>
+                                    )}
                                   </td>
 
                                   {/* Available Qty */}
@@ -692,6 +745,7 @@ export default function DODetailClient({ data }: { data: PageData }) {
                           <MapPin className="w-3 h-3" />
                           {si.positionCode}
                         </span>
+                        {si.batchNumber && <BatchTag batch={si.batchNumber} />}
                       </div>
                     </div>
                     <div className="text-right">
@@ -728,7 +782,7 @@ export default function DODetailClient({ data }: { data: PageData }) {
                 <thead className="bg-slate-50 text-xs font-semibold text-slate-500 uppercase border-b border-slate-100">
                   <tr>
                     <th className="px-5 py-3 text-left">Produk</th>
-                    <th className="px-5 py-3 text-left">Dari Lokasi</th>
+                    <th className="px-5 py-3 text-left">Dari Lokasi / Batch</th>
                     <th className="px-5 py-3 text-right">Qty Picked</th>
                     <th className="px-5 py-3 text-right">Aksi</th>
                   </tr>
@@ -741,10 +795,13 @@ export default function DODetailClient({ data }: { data: PageData }) {
                         <p className="text-xs text-slate-400 mt-0.5 truncate max-w-[180px]">{si.product.productName}</p>
                       </td>
                       <td className="px-5 py-3">
-                        <span className="inline-flex items-center gap-1.5 bg-slate-100 border border-slate-200 text-slate-600 text-xs font-bold font-mono px-2.5 py-1 rounded-lg">
-                          <MapPin className="w-3 h-3" />
-                          {si.positionCode}
-                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="inline-flex items-center gap-1.5 bg-slate-100 border border-slate-200 text-slate-600 text-xs font-bold font-mono px-2.5 py-1 rounded-lg">
+                            <MapPin className="w-3 h-3" />
+                            {si.positionCode}
+                          </span>
+                          {si.batchNumber && <BatchTag batch={si.batchNumber} />}
+                        </div>
                       </td>
                       <td className="px-5 py-3 text-right font-black text-slate-800">
                         {si.pickedQty ?? si.requiredQty}
