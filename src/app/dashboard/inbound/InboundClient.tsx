@@ -219,7 +219,8 @@ export default function InboundClient({
   const filtered = initialReceipts.filter(
     (r) =>
       r.receiptNumber.toLowerCase().includes(search.toLowerCase()) ||
-      r.customer?.name?.toLowerCase().includes(search.toLowerCase())
+      r.customer?.name?.toLowerCase().includes(search.toLowerCase()) ||
+      (r.batchNumbers || []).some((b: string) => b.toLowerCase().includes(search.toLowerCase()))
   );
 
   // ── Item helpers
@@ -331,7 +332,7 @@ export default function InboundClient({
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
             <input
               type="text"
-              placeholder="Search GRN or Customer..."
+              placeholder="Search GRN, Customer or Batch..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               className="w-full pl-9 pr-4 py-2 border rounded-xl bg-slate-50 focus:ring-2 focus:ring-primary focus:border-transparent transition-all outline-none text-sm"
@@ -453,6 +454,7 @@ export default function InboundClient({
                 <th className="px-6 py-4 font-semibold">Pcs Received</th>
                 <th className="px-6 py-4 font-semibold">Checker</th>
                 <th className="px-6 py-4 font-semibold">Location</th>
+                <th className="px-6 py-4 font-semibold">Batch No.</th>
                 <th className="px-6 py-4 font-semibold">Status</th>
                 <th className="px-6 py-4 font-semibold text-right">Actions</th>
               </tr>
@@ -460,7 +462,7 @@ export default function InboundClient({
             <tbody className="divide-y divide-slate-100">
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-6 py-12 text-center text-slate-400">
+                  <td colSpan={9} className="px-6 py-12 text-center text-slate-400">
                     <Inbox className="w-12 h-12 mx-auto mb-3 opacity-20" />
                     No inbound receipts found.
                   </td>
@@ -503,6 +505,19 @@ export default function InboundClient({
                           {receipt.locations.map((loc: string, idx: number) => (
                             <span key={idx} className="bg-slate-100 text-slate-600 px-2 py-0.5 rounded text-[11px] font-semibold whitespace-nowrap">
                               {loc}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="text-slate-300 italic text-xs">—</span>
+                      )}
+                    </td>
+                    <td className="px-6 py-4">
+                      {receipt.batchNumbers && receipt.batchNumbers.length > 0 ? (
+                        <div className="flex flex-wrap gap-1 max-w-[180px]">
+                          {receipt.batchNumbers.map((batch: string) => (
+                            <span key={batch} className="bg-blue-50 text-blue-700 border border-blue-100 px-2 py-0.5 rounded text-[11px] font-mono font-semibold whitespace-nowrap">
+                              {batch}
                             </span>
                           ))}
                         </div>

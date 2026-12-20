@@ -93,11 +93,20 @@ export default async function InboundPage() {
       )
     );
 
+    const batchNumbers = Array.from(
+      new Set(
+        receipt.stockLedgers
+          .map((sl) => (sl.batchNumber || "").trim())
+          .filter((b) => b.length > 0)
+      )
+    );
+
     return {
       ...receipt,
       status: calculatedStatus,
       outboundedQty,
       locations,
+      batchNumbers,
       isDeleted: false,
     };
   });
@@ -114,6 +123,7 @@ export default async function InboundPage() {
     status: "deleted",
     outboundedQty: 0,
     locations: [],
+    batchNumbers: [],
     isDeleted: true,
     deletedAt: dr.updatedAt,
     deletedReason: dr.reviewNote || dr.reason || null,
