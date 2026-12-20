@@ -404,15 +404,31 @@ export default function WarehouseMapClient({ initialRacks }: WarehouseMapClientP
     fetchMovements();
   }, [fetchMovements]);
 
-  // ── Set / edit batch number of a product at a rack position
-  const [batchEdit, setBatchEdit] = useState<{ positionId: string; productId: string; oldBatch: string | null; value: string } | null>(null);
+  // ── Set / edit / split batch number of a product at a rack position
+  type BatchPart = { batch: string; qty: string };
+  const [batchEdit, setBatchEdit] = useState<{
+    positionId: string; productId: string; oldBatch: string | null;
+    value: string; total: number; reserved: number; parts: BatchPart[] | null;
+  } | null>(null);
   const [batchSaving, setBatchSaving] = useState(false);
   const [batchError, setBatchError] = useState("");
 
   const handleSaveBatch = async () => {
     if (!batchEdit) return;
-    const newBatch = batchEdit.value.trim();
-    if (!newBatch) { setBatchError("Batch number is required."); return; }
+    const parts = batchEdit.parts;
+    let payload: any;
+    if (parts) {
+      const clean = parts.map(p => ({ batch: p.batch.trim(), qty: parseInt(p.qty, 10) || 0 }));
+      if (clean.some(p => !p.batch)) { setBatchError("Every row needs a batch number."); return; }
+      if (clean.some(p => p.qty <= 0)) { setBatchError("Every row needs a quantity greater than 0."); return; }
+      const sum = clean.reduce((t, p) => t + p.qty, 0);
+      if (sum !== batchEdit.total) { setBatchError(`Quantities must add up to exactly ${batchEdit.total} pcs (now ${sum}).`); return; }
+      payload = { splits: clean };
+    } else {
+      const newBatch = batchEdit.value.trim();
+      if (!newBatch) { setBatchError("Batch number is required."); return; }
+      payload = { newBatch };
+    }
     setBatchSaving(true);
     setBatchError("");
     try {
@@ -423,26 +439,20 @@ export default function WarehouseMapClient({ initialRacks }: WarehouseMapClientP
           productId: batchEdit.productId,
           palletPositionId: batchEdit.positionId,
           oldBatch: batchEdit.oldBatch,
-          newBatch,
+          ...payload,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to save batch number.");
 
-      // Update the open panel immediately, then resync from the server
-      const norm = (b: string | null | undefined) => (b ?? "").trim();
-      const { positionId, productId, oldBatch } = batchEdit;
-      setSelectedCell(prev => prev ? {
-        ...prev,
-        positions: prev.positions.map((p: any) => p.id !== positionId ? p : {
-          ...p,
-          stockLedgers: p.stockLedgers.map((sl: any) =>
-            sl.productId === productId && norm(sl.batchNumber) === norm(oldBatch) ? { ...sl, batchNumber: newBatch } : sl
-          ),
-        }),
-      } : prev);
+      // Reload the layout and refresh the open panel with the saved records
+      const fresh = await fetchLayout(false);
+      if (Array.isArray(fresh)) {
+        const byId = new Map<string, any>();
+        fresh.forEach((r: any) => (r.positions || []).forEach((p: any) => byId.set(p.id, p)));
+        setSelectedCell(prev => prev ? { ...prev, positions: prev.positions.map((p: any) => byId.get(p.id) || p) } : prev);
+      }
       setBatchEdit(null);
-      fetchLayout(false);
     } catch (err: any) {
       setBatchError(err.message || "Failed to save batch number.");
     } finally {
@@ -1388,8 +1398,13 @@ export default function WarehouseMapClient({ initialRacks }: WarehouseMapClientP
                       typeLabel = "Transfer";
                       break;
                     case "adjustment":
-                      badgeClass = "bg-amber-50 text-amber-700 dark:bg-amber-950/30 dark:text-amber-400 border border-amber-100 dark:border-amber-900/50";
-                      typeLabel = "Adjustment";
+                      if (m.referenceType === "batch_split") {
+                        badgeClass = "bg-blue-50 text-blue-700 dark:bg-blue-950/30 dark:text-blue-400 border border-blue-100 dark:border-blue-900/50";
+                        typeLabel = "Batch Split";
+                      } else {
+                        badgeClass = "bg-amber-50 text-amber-700 dark:bg-amber-950/30 dark:text-amber-400 border border-amber-100 dark:border-amber-900/50";
+                        typeLabel = "Adjustment";
+                      }
                       break;
                     case "batch_update":
                       badgeClass = "bg-blue-50 text-blue-700 dark:bg-blue-950/30 dark:text-blue-400 border border-blue-100 dark:border-blue-900/50";
@@ -1733,41 +1748,114 @@ export default function WarehouseMapClient({ initialRacks }: WarehouseMapClientP
                                         {/* Batch numbers of this product at this position (editable) */}
                                         <div className="space-y-1" data-testid="batch-editor">
                                           {(() => {
-                                            const byBatch = new Map<string, { batch: string | null; qty: number }>();
+                                            const byBatch = new Map<string, { batch: string | null; qty: number; reserved: number }>();
                                             groupLedgers.forEach((sl: any) => {
                                               const b = (sl.batchNumber ?? "").trim();
-                                              const cur = byBatch.get(b) || { batch: b || null, qty: 0 };
+                                              const cur = byBatch.get(b) || { batch: b || null, qty: 0, reserved: 0 };
                                               cur.qty += sl.quantity;
+                                              cur.reserved += sl.reservedQty || 0;
                                               byBatch.set(b, cur);
                                             });
                                             return Array.from(byBatch.values()).map((bg) => {
                                               const isEditing = batchEdit && batchEdit.positionId === pos.id && batchEdit.productId === primarySl.productId && (batchEdit.oldBatch ?? "") === (bg.batch ?? "");
                                               return (
                                                 <div key={bg.batch ?? "__none"} className="rounded-lg bg-white border border-slate-200 px-2 py-1.5">
-                                                  {isEditing ? (
+                                                  {isEditing ? (() => {
+                                                    const be = batchEdit!;
+                                                    const sum = be.parts ? be.parts.reduce((t, p) => t + (parseInt(p.qty, 10) || 0), 0) : be.total;
+                                                    const maxSplit = be.total - be.reserved;
+                                                    const setPart = (i: number, patch: Partial<BatchPart>) =>
+                                                      setBatchEdit({ ...be, parts: be.parts!.map((p, j) => (j === i ? { ...p, ...patch } : p)) });
+                                                    return (
                                                     <div className="space-y-1.5">
-                                                      <div className="flex items-center gap-1.5">
-                                                        <input
-                                                          autoFocus
-                                                          type="text"
-                                                          maxLength={50}
-                                                          value={batchEdit!.value}
-                                                          onChange={(e) => setBatchEdit({ ...batchEdit!, value: e.target.value })}
-                                                          onKeyDown={(e) => { if (e.key === "Enter") handleSaveBatch(); if (e.key === "Escape") setBatchEdit(null); }}
-                                                          placeholder="Batch No. e.g. 4417003"
-                                                          className="flex-1 min-w-0 border rounded-md px-2 py-1 text-[11px] font-mono focus:ring-1 focus:ring-primary outline-none"
-                                                        />
-                                                        <button type="button" onClick={handleSaveBatch} disabled={batchSaving || !batchEdit!.value.trim()}
-                                                          className="text-[10px] font-bold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 px-2 py-1 rounded-md flex items-center gap-1">
-                                                          {batchSaving ? <Loader2 className="w-3 h-3 animate-spin" /> : <Save className="w-3 h-3" />} Save
-                                                        </button>
-                                                        <button type="button" onClick={() => { setBatchEdit(null); setBatchError(""); }} disabled={batchSaving}
-                                                          className="text-[10px] font-medium text-slate-500 hover:bg-slate-100 px-1.5 py-1 rounded-md">Cancel</button>
-                                                      </div>
-                                                      <p className="text-[9px] text-slate-400">Applies to all {bg.qty} pcs of this product at {pos.positionCode}{bg.batch ? ` with batch ${bg.batch}` : " without a batch"}.</p>
+                                                      {!be.parts ? (
+                                                        <>
+                                                          <div className="flex items-center gap-1.5">
+                                                            <input
+                                                              autoFocus
+                                                              type="text"
+                                                              maxLength={50}
+                                                              value={be.value}
+                                                              onChange={(e) => setBatchEdit({ ...be, value: e.target.value })}
+                                                              onKeyDown={(e) => { if (e.key === "Enter") handleSaveBatch(); if (e.key === "Escape") setBatchEdit(null); }}
+                                                              placeholder="Batch No. e.g. 4417003"
+                                                              className="flex-1 min-w-0 border rounded-md px-2 py-1 text-[11px] font-mono focus:ring-1 focus:ring-primary outline-none"
+                                                            />
+                                                            <button type="button" onClick={handleSaveBatch} disabled={batchSaving || !be.value.trim()}
+                                                              className="text-[10px] font-bold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 px-2 py-1 rounded-md flex items-center gap-1">
+                                                              {batchSaving ? <Loader2 className="w-3 h-3 animate-spin" /> : <Save className="w-3 h-3" />} Save
+                                                            </button>
+                                                            <button type="button" onClick={() => { setBatchEdit(null); setBatchError(""); }} disabled={batchSaving}
+                                                              className="text-[10px] font-medium text-slate-500 hover:bg-slate-100 px-1.5 py-1 rounded-md">Cancel</button>
+                                                          </div>
+                                                          <div className="flex items-center justify-between gap-2">
+                                                            <p className="text-[9px] text-slate-400">Applies to all {be.total} pcs of this product at {pos.positionCode}{be.oldBatch ? ` with batch ${be.oldBatch}` : " without a batch"}.</p>
+                                                            {be.total > 1 && maxSplit > 0 && (
+                                                              <button type="button"
+                                                                onClick={() => { setBatchError(""); setBatchEdit({ ...be, parts: [{ batch: be.value, qty: String(be.total) }, { batch: "", qty: "" }] }); }}
+                                                                className="shrink-0 text-[9px] font-bold text-indigo-700 hover:underline">Split into several batches</button>
+                                                            )}
+                                                          </div>
+                                                        </>
+                                                      ) : (
+                                                        <>
+                                                          <div className="space-y-1">
+                                                            {be.parts.map((part, i) => (
+                                                              <div key={i} className="flex items-center gap-1.5" data-testid="batch-part">
+                                                                <input
+                                                                  autoFocus={i === 1}
+                                                                  type="text"
+                                                                  maxLength={50}
+                                                                  value={part.batch}
+                                                                  onChange={(e) => setPart(i, { batch: e.target.value })}
+                                                                  placeholder={i === 0 ? "First batch" : "Batch No."}
+                                                                  className="flex-1 min-w-0 border rounded-md px-2 py-1 text-[11px] font-mono focus:ring-1 focus:ring-primary outline-none"
+                                                                />
+                                                                <input
+                                                                  type="number"
+                                                                  min={1}
+                                                                  value={part.qty}
+                                                                  onChange={(e) => setPart(i, { qty: e.target.value })}
+                                                                  placeholder="pcs"
+                                                                  className="w-16 border rounded-md px-2 py-1 text-[11px] font-bold text-right focus:ring-1 focus:ring-primary outline-none"
+                                                                />
+                                                                <span className="text-[9px] text-slate-400 w-5">pcs</span>
+                                                                {be.parts!.length > 2 ? (
+                                                                  <button type="button" title="Remove row"
+                                                                    onClick={() => setBatchEdit({ ...be, parts: be.parts!.filter((_, j) => j !== i) })}
+                                                                    className="text-slate-300 hover:text-red-500"><Trash2 className="w-3 h-3" /></button>
+                                                                ) : <span className="w-3" />}
+                                                              </div>
+                                                            ))}
+                                                          </div>
+                                                          <div className="flex items-center justify-between">
+                                                            <button type="button"
+                                                              onClick={() => setBatchEdit({ ...be, parts: [...be.parts!, { batch: "", qty: "" }] })}
+                                                              className="text-[9px] font-bold text-indigo-700 hover:underline">+ Add batch</button>
+                                                            <span className={`text-[10px] font-bold ${sum === be.total ? "text-emerald-600" : "text-red-600"}`} data-testid="batch-sum">
+                                                              {sum} / {be.total} pcs
+                                                            </span>
+                                                          </div>
+                                                          {be.reserved > 0 && (
+                                                            <p className="text-[9px] text-amber-700">{be.reserved} pcs are reserved for a waiting order and stay in the first batch (other batches max {maxSplit} pcs).</p>
+                                                          )}
+                                                          <div className="flex items-center justify-end gap-1.5">
+                                                            <button type="button" onClick={() => setBatchEdit({ ...be, parts: null })} disabled={batchSaving}
+                                                              className="text-[10px] font-medium text-slate-500 hover:bg-slate-100 px-1.5 py-1 rounded-md">Back to one batch</button>
+                                                            <button type="button" onClick={() => { setBatchEdit(null); setBatchError(""); }} disabled={batchSaving}
+                                                              className="text-[10px] font-medium text-slate-500 hover:bg-slate-100 px-1.5 py-1 rounded-md">Cancel</button>
+                                                            <button type="button" onClick={handleSaveBatch} disabled={batchSaving || sum !== be.total}
+                                                              className="text-[10px] font-bold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 px-2 py-1 rounded-md flex items-center gap-1">
+                                                              {batchSaving ? <Loader2 className="w-3 h-3 animate-spin" /> : <Save className="w-3 h-3" />} Save split
+                                                            </button>
+                                                          </div>
+                                                        </>
+                                                      )}
                                                       {batchError && <p className="text-[10px] text-red-600">{batchError}</p>}
                                                     </div>
-                                                  ) : (
+                                                    );
+                                                  })()
+                                                  : (
                                                     <div className="flex items-center justify-between gap-2 text-[10px]">
                                                       <span className="flex items-center gap-1.5 min-w-0">
                                                         {bg.batch ? (
@@ -1779,7 +1867,7 @@ export default function WarehouseMapClient({ initialRacks }: WarehouseMapClientP
                                                       </span>
                                                       {canWrite && (
                                                         <button type="button"
-                                                          onClick={() => { setBatchError(""); setBatchEdit({ positionId: pos.id, productId: primarySl.productId, oldBatch: bg.batch, value: bg.batch ?? "" }); }}
+                                                          onClick={() => { setBatchError(""); setBatchEdit({ positionId: pos.id, productId: primarySl.productId, oldBatch: bg.batch, value: bg.batch ?? "", total: bg.qty, reserved: bg.reserved, parts: null }); }}
                                                           className="shrink-0 text-[9px] font-bold text-blue-700 hover:text-blue-900 px-1.5 py-0.5 bg-blue-50 hover:bg-blue-100 border border-blue-100 rounded flex items-center gap-0.5">
                                                           <Pencil className="w-2.5 h-2.5" /> {bg.batch ? "Edit batch" : "Set batch"}
                                                         </button>
