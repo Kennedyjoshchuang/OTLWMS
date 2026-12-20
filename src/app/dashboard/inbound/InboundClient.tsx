@@ -574,7 +574,7 @@ export default function InboundClient({
           />
 
           {/* Panel */}
-          <div className="relative z-10 w-full max-w-2xl mx-4 bg-white rounded-3xl shadow-2xl max-h-[90vh] overflow-y-auto">
+          <div className="relative z-10 w-full max-w-4xl mx-4 bg-white rounded-3xl shadow-2xl max-h-[90vh] overflow-y-auto">
             {/* Header */}
             <div className="sticky top-0 bg-white border-b px-6 py-4 rounded-t-3xl flex items-center justify-between z-10">
               <div className="flex items-center gap-3">
@@ -700,8 +700,8 @@ export default function InboundClient({
                         key={idx}
                         className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-2 items-start p-4 lg:p-3 bg-slate-50 rounded-xl border border-slate-100"
                       >
-                        {/* Product select — col 4 */}
-                        <div className="col-span-1 lg:col-span-4">
+                        {/* Product select — col 3 */}
+                        <div className="col-span-1 lg:col-span-3">
                           <label className="text-[10px] font-medium text-slate-400 uppercase">Product</label>
                           <Select
                             options={productOptions}
@@ -715,8 +715,8 @@ export default function InboundClient({
                           />
                         </div>
 
-                        {/* Location (Rack Row) select — col 3 */}
-                        <div className="col-span-1 lg:col-span-3">
+                        {/* Location (Rack Row) select — col 2 */}
+                        <div className="col-span-1 lg:col-span-2">
                           <label className="text-[10px] font-medium text-slate-400 uppercase">Row</label>
                           <Select
                             options={locationOptions}
@@ -743,6 +743,20 @@ export default function InboundClient({
                             styles={{
                               control: (base) => ({ ...base, borderRadius: "0.5rem", minHeight: "34px", height: "34px", borderColor: "#e2e8f0" })
                             }}
+                          />
+                        </div>
+
+                        {/* Batch number (manual) — col 2 */}
+                        <div className="col-span-1 lg:col-span-2">
+                          <label className="text-[10px] font-medium text-slate-400 uppercase">Batch No.</label>
+                          <input
+                            type="text"
+                            value={item.batchNumber}
+                            onChange={(e) => handleItemChange(idx, "batchNumber", e.target.value)}
+                            onBlur={(e) => handleItemChange(idx, "batchNumber", e.target.value.trim())}
+                            placeholder="e.g. 2412A01"
+                            maxLength={50}
+                            className="w-full border rounded-lg px-2 py-1.5 text-xs bg-white focus:ring-2 focus:ring-primary outline-none mt-0.5"
                           />
                         </div>
 

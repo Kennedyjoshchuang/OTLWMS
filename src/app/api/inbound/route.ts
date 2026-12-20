@@ -124,7 +124,7 @@ export async function POST(req: NextRequest) {
           data: {
             productId: item.productId,
             palletPositionId: availablePosition.id,
-            batchNumber: item.batchNumber || null,
+            batchNumber: (typeof item.batchNumber === "string" ? item.batchNumber.trim() : "") || null,
             quantity: Number(item.qty),
             quantityLiter: roundFloat(Number(item.qty) * Number(item.sizeLiter), 2),
             inboundDate: newReceipt.receivedDate,
@@ -141,7 +141,7 @@ export async function POST(req: NextRequest) {
             quantity: Number(item.qty),
             quantityBefore: 0,
             quantityAfter: Number(item.qty),
-            batchNumber: item.batchNumber || null,
+            batchNumber: (typeof item.batchNumber === "string" ? item.batchNumber.trim() : "") || null,
             referenceType: "inbound_receipt",
             referenceId: newReceipt.id,
             notes: "Inbound receipt check-in",
