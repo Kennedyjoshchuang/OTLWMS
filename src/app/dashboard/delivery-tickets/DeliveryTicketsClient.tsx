@@ -4,7 +4,8 @@ import { useState, useRef, useEffect } from "react";
 import CreatableSelect from "react-select/creatable";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { formatDateTime, STATUS_COLOR, STATUS_LABEL, hasWriteAccess, roundFloat } from "@/lib/utils";
+import { batchMatches } from "@/lib/batch";
+import { formatDate, formatDateTime, STATUS_COLOR, STATUS_LABEL, hasWriteAccess, roundFloat } from "@/lib/utils";
 import { useSession } from "next-auth/react";
 import {
   Search, Eye, ArrowRight, Loader2, FileUp, FileText,
@@ -17,6 +18,7 @@ interface LocationResult {
   productCode: string;
   lotBatchNo?: string;
   locations: { positionCode: string; rackCode: string; batchNumber: string | null; availableQty: number }[];
+  batches?: { batchNumber: string; availableQty: number; oldestInboundDate: string }[];
 }
 
 interface OCRItem {
@@ -328,6 +330,10 @@ export default function DeliveryTicketsClient({ initialTickets, customers = [] }
     return locations.find(l => l.productCode === productCode)?.locations || [];
   };
 
+  const getBatchesForItem = (productCode: string) => {
+    return locations.find(l => l.productCode === productCode)?.batches || [];
+  };
+
   const handleAddItem = () => {
     const defaultProd = availableProducts[0];
     setFormData((prev) => ({
@@ -406,6 +412,12 @@ export default function DeliveryTicketsClient({ initialTickets, customers = [] }
             <div>
               <p className="text-[10px] text-slate-400 font-bold uppercase tracking-wider mb-0.5">Deliver To</p>
               <p className="text-sm font-semibold text-slate-700">{ticket.deliverToName || ticket.customer.name}</p>
+              {ticket.deliverToAddress && (
+                <p className="text-xs text-slate-500 mt-0.5 line-clamp-2">{ticket.deliverToAddress}</p>
+              )}
+              <p className="text-xs text-slate-500 mt-1">
+                Delivery Date: <span className="font-semibold text-slate-700">{ticket.deliveryDate ? formatDate(ticket.deliveryDate) : "—"}</span>
+              </p>
             </div>
             
             <div className="flex justify-between items-center border-t border-slate-100 pt-3 mt-1">
@@ -473,7 +485,8 @@ export default function DeliveryTicketsClient({ initialTickets, customers = [] }
             <tr>
               <th className="px-6 py-4 font-semibold">PL Number</th>
               <th className="px-6 py-4 font-semibold">Deliver To</th>
-              <th className="px-6 py-4 font-semibold">Date</th>
+              <th className="px-6 py-4 font-semibold">Delivery Date</th>
+              <th className="px-6 py-4 font-semibold">Created</th>
               <th className="px-6 py-4 font-semibold">Items</th>
               <th className="px-6 py-4 font-semibold">OCR Status</th>
               <th className="px-6 py-4 font-semibold">Pick List Status</th>
@@ -483,7 +496,7 @@ export default function DeliveryTicketsClient({ initialTickets, customers = [] }
           <tbody className="divide-y divide-slate-100">
             {filtered.length === 0 ? (
               <tr>
-                <td colSpan={7} className="px-6 py-12 text-center text-slate-400">
+                <td colSpan={8} className="px-6 py-12 text-center text-slate-400">
                   <FileText className="w-12 h-12 mx-auto mb-3 opacity-20" />
                   No pick lists found.
                 </td>
@@ -491,7 +504,15 @@ export default function DeliveryTicketsClient({ initialTickets, customers = [] }
             ) : filtered.map((ticket) => (
               <tr key={ticket.id} className="hover:bg-slate-50 transition-colors">
                 <td className="px-6 py-4 font-medium text-slate-800">{ticket.dtNumber}</td>
-                <td className="px-6 py-4">{ticket.deliverToName || ticket.customer.name}</td>
+                <td className="px-6 py-4 max-w-[260px]">
+                  <p className="font-medium text-slate-700">{ticket.deliverToName || ticket.customer.name}</p>
+                  {ticket.deliverToAddress && (
+                    <p className="text-[11px] text-slate-500 mt-0.5 line-clamp-2" title={ticket.deliverToAddress}>{ticket.deliverToAddress}</p>
+                  )}
+                </td>
+                <td className="px-6 py-4 whitespace-nowrap">
+                  {ticket.deliveryDate ? formatDate(ticket.deliveryDate) : <span className="text-slate-300 italic text-xs">—</span>}
+                </td>
                 <td className="px-6 py-4">{formatDateTime(ticket.createdAt)}</td>
                 <td className="px-6 py-4">{ticket.items.length} items</td>
                 <td className="px-6 py-4">
@@ -982,21 +1003,49 @@ export default function DeliveryTicketsClient({ initialTickets, customers = [] }
                                 {/* Lot Batch No, Qty Pcs, Volume Liter */}
                                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                                   <div>
-                                    <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wide">Lot / Batch No</label>
-                                    <input
-                                      type="text"
-                                      value={item.lotBatchNo || ""}
-                                      onChange={(e) => {
-                                        const val = e.target.value;
-                                        setFormData(prev => {
-                                          const newItems = [...prev.items];
-                                          newItems[idx] = { ...newItems[idx], lotBatchNo: val };
-                                          return { ...prev, items: newItems };
-                                        });
-                                      }}
-                                      placeholder="Batch No..."
-                                      className="w-full mt-1 border rounded-lg px-2.5 py-1.5 text-xs bg-white focus:ring-1 focus:ring-primary outline-none font-mono"
-                                    />
+                                    <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wide">Batch to Outbound First</label>
+                                    {(() => {
+                                      const batches = getBatchesForItem(item.productCode);
+                                      const current = (item.lotBatchNo || "").trim();
+                                      const matched = current ? batches.find(b => batchMatches(b.batchNumber, current)) : undefined;
+                                      const currentInStock = !current || !!matched;
+                                      return (
+                                        <>
+                                          <select
+                                            value={matched ? matched.batchNumber : current}
+                                            onChange={(e) => {
+                                              const val = e.target.value;
+                                              setFormData(prev => {
+                                                const newItems = [...prev.items];
+                                                newItems[idx] = { ...newItems[idx], lotBatchNo: val };
+                                                return { ...prev, items: newItems };
+                                              });
+                                            }}
+                                            disabled={locLoading}
+                                            className="w-full mt-1 border rounded-lg px-2 py-1.5 text-xs bg-white focus:ring-1 focus:ring-primary outline-none font-mono"
+                                          >
+                                            <option value="">Auto (oldest stock first)</option>
+                                            {batches.map(b => (
+                                              <option key={b.batchNumber} value={b.batchNumber}>
+                                                {b.batchNumber} — {b.availableQty} pcs
+                                              </option>
+                                            ))}
+                                            {!currentInStock && (
+                                              <option value={current}>⚠ {current} (not in stock)</option>
+                                            )}
+                                          </select>
+                                          {!locLoading && !currentInStock && (
+                                            <p className="text-[10px] text-amber-600 mt-1">Batch not in stock — oldest stock will be used.</p>
+                                          )}
+                                          {!locLoading && currentInStock && current && (() => {
+                                            const chosen = matched;
+                                            return chosen && chosen.availableQty < (item.delQtyPcs || 0) ? (
+                                              <p className="text-[10px] text-amber-600 mt-1">Only {chosen.availableQty} pcs in this batch — rest from oldest stock.</p>
+                                            ) : null;
+                                          })()}
+                                        </>
+                                      );
+                                    })()}
                                   </div>
 
                                   <div>
@@ -1055,6 +1104,7 @@ export default function DeliveryTicketsClient({ initialTickets, customers = [] }
                                   ) : locs.map((loc: any, li: number) => (
                                     <span key={li} className="text-[11px] font-mono font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full flex items-center gap-1">
                                       <MapPin className="w-3 h-3" /> {loc.positionCode}
+                                      {loc.batchNumber && <span className="font-normal text-blue-700">· {loc.batchNumber}</span>}
                                       <span className="font-normal text-emerald-600">({loc.availableQty} available)</span>
                                     </span>
                                   ))}

@@ -58,6 +58,12 @@ interface Order {
   deliveredAt: string | null;
   customer: { name: string };
   picker: { fullName: string } | null;
+  deliveryTicket?: {
+    dtNumber: string;
+    deliverToName: string | null;
+    deliverToAddress: string | null;
+    deliveryDate: string | null;
+  } | null;
   currentUserName: string;
 }
 
@@ -321,6 +327,21 @@ export default function DODetailClient({ data }: { data: PageData }) {
           </Link>
           <div>
             <h1 className="text-2xl font-bold text-slate-900 dark:text-zinc-100">{order.doNumber.replace('OTL-DO-', 'OTL-PL-')}</h1>
+            <div className="mt-1 text-xs text-slate-500 dark:text-zinc-400 space-y-0.5">
+              <p>
+                <span className="font-semibold text-slate-700 dark:text-zinc-200">
+                  {order.deliveryTicket?.deliverToName || order.customer.name}
+                </span>
+                {order.deliveryTicket?.dtNumber && <span> · Pick List {order.deliveryTicket.dtNumber}</span>}
+              </p>
+              <p className="max-w-xl">{order.deliveryTicket?.deliverToAddress || order.destination || "—"}</p>
+              <p>
+                Delivery Date:{" "}
+                <span className="font-semibold text-slate-700 dark:text-zinc-200">
+                  {formatDate(order.deliveryTicket?.deliveryDate ?? null)}
+                </span>
+              </p>
+            </div>
           </div>
         </div>
         <div className="flex items-center gap-3">

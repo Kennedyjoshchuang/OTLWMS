@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { Prisma } from "@prisma/client";
 import { generateDO } from "@/lib/utils";
+import { preferBatchFirst } from "@/lib/batch";
 
 export async function POST(
   req: NextRequest,
@@ -117,9 +118,12 @@ export async function POST(
 
         let requiredQty = item.delQtyPcs;
 
-        // Find available stock for this product in-memory, FIFO
-        const stockEntries = allStockEntries.filter(
-          (stock) => stock.productId === item.productId
+        // Find available stock for this product in-memory, FIFO.
+        // If the pick list row has a chosen batch, that batch is reserved first;
+        // any remaining quantity falls back to FIFO across other batches.
+        const stockEntries = preferBatchFirst(
+          allStockEntries.filter((stock) => stock.productId === item.productId),
+          item.lotBatchNo
         );
 
         for (const stock of stockEntries) {

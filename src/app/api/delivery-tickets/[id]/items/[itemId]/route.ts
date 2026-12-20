@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { preferBatchFirst } from "@/lib/batch";
 import { roundFloat } from "@/lib/utils";
 
 export async function PATCH(
@@ -136,7 +137,10 @@ export async function PATCH(
           include: { palletPosition: true },
         });
 
-        for (const stock of allStockEntries) {
+        // Chosen batch for this row (new value if sent, otherwise the saved one) is reserved first
+        const preferredBatch = lotBatchNo !== undefined ? lotBatchNo : dtItem.lotBatchNo;
+
+        for (const stock of preferBatchFirst(allStockEntries, preferredBatch)) {
           if (requiredQty <= 0) break;
 
           const available = stock.quantity - stock.reservedQty;

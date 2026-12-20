@@ -19,6 +19,9 @@ export default async function DODetailPage({
       customer: true,
       picker: true,
       driver: true,
+      deliveryTicket: {
+        select: { dtNumber: true, deliverToName: true, deliverToAddress: true, deliveryDate: true },
+      },
       pickingItems: {
         include: { product: true, pickedBy: true },
       },
@@ -107,6 +110,7 @@ export default async function DODetailPage({
         deliveredAt: order.deliveredAt,
         customer: order.customer,
         picker: order.picker,
+        deliveryTicket: order.deliveryTicket ?? null,
         currentUserName: session?.user?.name ?? session?.user?.email ?? "—",
       },
       dtItems: dtItemsEnriched,

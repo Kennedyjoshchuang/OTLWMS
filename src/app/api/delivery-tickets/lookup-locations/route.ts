@@ -27,7 +27,7 @@ export async function POST(req: NextRequest) {
       items.map(async (item: { productCode: string; lotBatchNo?: string }) => {
         const productId = productMap.get(item.productCode);
         if (!productId) {
-          return { productCode: item.productCode, locations: [] };
+          return { productCode: item.productCode, locations: [], batches: [] };
         }
 
         const whereClause: any = {
@@ -47,9 +47,29 @@ export async function POST(req: NextRequest) {
           },
         });
 
+        // All in-stock batches for this product (for the "batch to outbound first" dropdown).
+        // Read-only aggregation; does not affect allocation.
+        const batchLedgers = await prisma.stockLedger.findMany({
+          where: { productId, quantity: { gt: 0 }, batchNumber: { not: null } },
+          orderBy: { inboundDate: "asc" },
+          select: { batchNumber: true, quantity: true, reservedQty: true, inboundDate: true },
+        });
+        const batchMap = new Map<string, { batchNumber: string; availableQty: number; oldestInboundDate: Date }>();
+        for (const l of batchLedgers) {
+          const batch = (l.batchNumber || "").trim();
+          if (!batch) continue;
+          const key = batch.toUpperCase();
+          const available = Math.max(0, l.quantity - l.reservedQty);
+          const existing = batchMap.get(key);
+          if (existing) existing.availableQty += available;
+          else batchMap.set(key, { batchNumber: batch, availableQty: available, oldestInboundDate: l.inboundDate });
+        }
+        const batches = Array.from(batchMap.values()).filter((b) => b.availableQty > 0);
+
         return {
           productCode: item.productCode,
           lotBatchNo: item.lotBatchNo,
+          batches,
           locations: stockEntries.map((s) => ({
             positionCode: s.palletPosition.positionCode,
             rackCode: s.palletPosition.rack.rackCode,
