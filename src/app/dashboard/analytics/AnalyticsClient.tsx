@@ -36,7 +36,8 @@ interface AnalyticsData {
   details: {
     inbound: Array<{ productCode: string; productName: string; pcs: number; liter: number }>;
     outboundProducts: Array<{ productCode: string; productName: string; pcs: number; liter: number }>;
-    outbound: Array<{ id: string; doNumber: string; customerName: string; destination: string; deliveryDate: string; totalPcs: number; totalLiter: number; vehicleNo?: string; driverName?: string; helperName?: string }>;
+    outbound: Array<{ id: string; doNumber: string; customerName: string; destination: string; deliveryDate: string; totalPcs: number; totalLiter: number; vehicleNo?: string; driverName?: string; helperName?: string; outboundDate?: string; pickListNo?: string; deliverToName?: string; customerAddress?: string; deliveryTicketNo?: string }>;
+    outboundItems?: Array<{ outboundDate: string; doNumber: string; pickListNo: string; deliveryTicketNo: string; customerName: string; deliverToName: string; customerAddress: string; productCode: string; productName: string; pcs: number; liter: number }>;
     pending: Array<{ id: string; doNumber: string; customerName: string; destination: string; status: string; createdAt: string; totalPcs: number; totalLiter: number; vehicleNo?: string; driverName?: string; helperName?: string }>;
     stock: Array<{ productCode: string; productName: string; location: string; pcs: number; liter: number }>;
     employeeDeliveries: Array<{ employeeName: string; driverDestinationsCount: number; helperDestinationsCount: number; totalDestinationsCount: number }>;
@@ -57,11 +58,17 @@ export default function AnalyticsClient() {
   const [exportSections, setExportSections] = useState({
     inbound: true,
     outboundProducts: true,
+    outboundItems: true,
     stock: true,
     delivered: true,
     pending: true,
     employeeDeliveries: true
   });
+
+  // Outbound date as shown in Excel (Bali time, matches the rest of the app)
+  const fmtOutboundDate = (d?: string | null) =>
+    d ? new Date(d).toLocaleDateString(language === 'id' ? 'id-ID' : 'en-GB', { timeZone: 'Asia/Makassar', day: '2-digit', month: '2-digit', year: 'numeric' }) : "-";
+  const L = (en: string, id: string) => (language === 'id' ? id : en);
 
   const handleExcelExport = async () => {
     if (!data) return;
@@ -94,6 +101,26 @@ export default function AnalyticsClient() {
         hasData = true;
       }
 
+      // Outbound per product per delivery, with outbound date + customer address
+      if (exportSections.outboundItems && data.details.outboundItems) {
+        const itemRows = data.details.outboundItems.map(item => ({
+          [L('Outbound Date', 'Tanggal Keluar')]: fmtOutboundDate(item.outboundDate),
+          [t('table.col.do_number')]: item.doNumber,
+          [L('Pick List No.', 'No. Pick List')]: item.pickListNo,
+          [L('Delivery Ticket No.', 'No. Surat Jalan')]: item.deliveryTicketNo,
+          [t('table.col.customer')]: item.customerName,
+          [L('Deliver To', 'Dikirim Ke')]: item.deliverToName,
+          [L('Customer Address', 'Alamat Customer')]: item.customerAddress,
+          [t('table.col.product_code')]: item.productCode,
+          [t('table.col.product_name')]: item.productName,
+          [t('table.col.total_pcs')]: item.pcs,
+          [t('table.col.total_volume')]: item.liter,
+        }));
+        const ws = XLSX.utils.json_to_sheet(itemRows.length ? itemRows : [{ [L('Outbound Date', 'Tanggal Keluar')]: L('No outbound in this period', 'Tidak ada outbound di periode ini') }]);
+        XLSX.utils.book_append_sheet(wb, ws, L('Outbound Details', 'Detail Outbound'));
+        hasData = true;
+      }
+
       if (exportSections.stock) {
         const stockRows = data.details.stock.map(item => ({
           [t('table.col.product_code')]: item.productCode,
@@ -109,9 +136,13 @@ export default function AnalyticsClient() {
 
       if (exportSections.delivered) {
         const deliveredRows = data.details.outbound.map(item => ({
+          [L('Outbound Date', 'Tanggal Keluar')]: fmtOutboundDate(item.outboundDate ?? item.deliveryDate),
           [t('table.col.do_number')]: item.doNumber,
+          [L('Pick List No.', 'No. Pick List')]: item.pickListNo || "-",
+          [L('Delivery Ticket No.', 'No. Surat Jalan')]: item.deliveryTicketNo || "-",
           [t('table.col.customer')]: item.customerName,
-          [t('table.col.destination')]: item.destination,
+          [L('Deliver To', 'Dikirim Ke')]: item.deliverToName || item.customerName,
+          [L('Customer Address', 'Alamat Customer')]: item.customerAddress || item.destination,
           [t('table.col.date')]: new Date(item.deliveryDate).toLocaleDateString(language === 'id' ? 'id-ID' : 'en-US'),
           [t('table.col.total_pcs')]: item.totalPcs,
           [t('table.col.volume')]: item.totalLiter,
@@ -548,13 +579,13 @@ export default function AnalyticsClient() {
           {/* Quick actions */}
           <div className="flex items-center gap-2 my-2">
             <button
-              onClick={() => setExportSections({ inbound: true, outboundProducts: true, stock: true, delivered: true, pending: true, employeeDeliveries: true })}
+              onClick={() => setExportSections({ inbound: true, outboundProducts: true, outboundItems: true, stock: true, delivered: true, pending: true, employeeDeliveries: true })}
               className="text-xs font-semibold px-2.5 py-1.5 rounded bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-700 transition-colors cursor-pointer"
             >
               {t('analytics.select_all')}
             </button>
             <button
-              onClick={() => setExportSections({ inbound: false, outboundProducts: false, stock: false, delivered: false, pending: false, employeeDeliveries: false })}
+              onClick={() => setExportSections({ inbound: false, outboundProducts: false, outboundItems: false, stock: false, delivered: false, pending: false, employeeDeliveries: false })}
               className="text-xs font-semibold px-2.5 py-1.5 rounded bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-700 transition-colors cursor-pointer"
             >
               {t('analytics.clear_all')}
@@ -566,6 +597,7 @@ export default function AnalyticsClient() {
             {[
               { key: "inbound" as const, label: t('analytics.sections.inbound') },
               { key: "outboundProducts" as const, label: t('analytics.sections.outbound_products') },
+              { key: "outboundItems" as const, label: L('Outbound Details (date & customer address per product)', 'Detail Outbound (tanggal & alamat customer per produk)') },
               { key: "stock" as const, label: t('analytics.sections.stock') },
               { key: "delivered" as const, label: t('analytics.sections.delivered') },
               { key: "pending" as const, label: t('analytics.sections.pending') },

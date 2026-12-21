@@ -313,12 +313,23 @@ export async function GET(request: Request) {
     });
     const outboundProductDetails = Array.from(outboundProductMap.values()).filter(item => item.pcs > 0).map(item => ({ ...item, liter: roundFloat(item.liter, 2) })).sort((a, b) => b.liter - a.liter);
 
+    // Date the goods actually went out (export only): driver-entered delivery date,
+    // otherwise when it was marked delivered / delivered / picked, otherwise creation.
+    const getOutboundDate = (o: any): Date =>
+      o.deliveryDate || o.shippedAt || o.deliveredAt || o.pickingCompletedAt || o.createdAt;
+
     // Delivered Outbound Details (By Order)
     const outboundDetails = deliveredDOs.map(doItem => ({
       id: doItem.id,
       doNumber: doItem.doNumber,
       customerName: doItem.customer.name,
       destination: doItem.deliveryTicket?.deliverToAddress || doItem.destination,
+      // extra fields for the Excel export (additive; screen keeps using deliveryDate)
+      outboundDate: getOutboundDate(doItem),
+      pickListNo: doItem.deliveryTicket?.dtNumber || "-",
+      deliverToName: doItem.deliveryTicket?.deliverToName || doItem.customer.name,
+      customerAddress: doItem.deliveryTicket?.deliverToAddress || doItem.destination || "-",
+      deliveryTicketNo: doItem.deliveryTicket?.delnoteNumber || "-",
       deliveryDate: doItem.deliveryDate || doItem.createdAt,
       totalPcs: doItem.deliveryTicket?.items?.reduce((acc: number, it: any) => acc + it.deliveredQty, 0) || 0,
       totalLiter: calcOutboundLiter(doItem),
@@ -326,6 +337,33 @@ export async function GET(request: Request) {
       driverName: doItem.driver?.fullName || "-",
       helperName: (doItem as any).helperName || "-"
     })).sort((a, b) => new Date(b.deliveryDate).getTime() - new Date(a.deliveryDate).getTime());
+
+    // Outbound per product per delivery (Excel export "Outbound Details" sheet)
+    const outboundItemDetails: Array<{
+      outboundDate: Date; doNumber: string; pickListNo: string; deliveryTicketNo: string; customerName: string;
+      deliverToName: string; customerAddress: string; productCode: string; productName: string; pcs: number; liter: number;
+    }> = [];
+    deliveredDOs.forEach(doItem => {
+      const dt: any = doItem.deliveryTicket;
+      (dt?.items || []).forEach((item: any) => {
+        if (!item.deliveredQty || item.deliveredQty <= 0) return;
+        const p = item.product;
+        outboundItemDetails.push({
+          outboundDate: getOutboundDate(doItem),
+          doNumber: doItem.doNumber,
+          pickListNo: dt?.dtNumber || "-",
+          deliveryTicketNo: dt?.delnoteNumber || "-",
+          customerName: doItem.customer.name,
+          deliverToName: dt?.deliverToName || doItem.customer.name,
+          customerAddress: dt?.deliverToAddress || doItem.destination || "-",
+          productCode: p?.productCode || item.productCode,
+          productName: p?.productName || item.productName || "-",
+          pcs: item.deliveredQty,
+          liter: roundFloat(item.deliveredQty * (p?.sizeLiter || 0), 2),
+        });
+      });
+    });
+    outboundItemDetails.sort((a, b) => new Date(b.outboundDate).getTime() - new Date(a.outboundDate).getTime() || a.doNumber.localeCompare(b.doNumber));
 
     // Pending Deliveries Details
     const pendingDetails = pendingDOs.map(doItem => ({
@@ -422,6 +460,7 @@ export async function GET(request: Request) {
         inbound: inboundDetails,
         outboundProducts: outboundProductDetails,
         outbound: outboundDetails,
+        outboundItems: outboundItemDetails,
         pending: pendingDetails,
         stock: stockDetails,
         employeeDeliveries
