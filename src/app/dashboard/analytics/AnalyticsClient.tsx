@@ -40,6 +40,9 @@ interface AnalyticsData {
     outboundItems?: Array<{ outboundDate: string; doNumber: string; pickListNo: string; deliveryTicketNo: string; customerName: string; deliverToName: string; customerAddress: string; productCode: string; productName: string; pcs: number; liter: number }>;
     pending: Array<{ id: string; doNumber: string; customerName: string; destination: string; status: string; createdAt: string; totalPcs: number; totalLiter: number; vehicleNo?: string; driverName?: string; helperName?: string }>;
     stock: Array<{ productCode: string; productName: string; location: string; pcs: number; liter: number }>;
+    stockBatches?: Array<{ productCode: string; productName: string; location: string; batch: string; pcs: number; liter: number }>;
+    inboundItems?: Array<{ productCode: string; productName: string; location: string; batch: string; pcs: number; liter: number; inboundDate: string; grnNo: string; customerName: string }>;
+    outboundBatches?: Array<{ productCode: string; productName: string; location: string; batch: string; pcs: number; liter: number; outboundDate: string; doNumber: string; pickListNo: string; deliveryTicketNo: string; customerName: string; deliverToName: string; customerAddress: string }>;
     employeeDeliveries: Array<{ employeeName: string; driverDestinationsCount: number; helperDestinationsCount: number; totalDestinationsCount: number }>;
   };
 }
@@ -70,6 +73,27 @@ export default function AnalyticsClient() {
     d ? new Date(d).toLocaleDateString(language === 'id' ? 'id-ID' : 'en-GB', { timeZone: 'Asia/Makassar', day: '2-digit', month: '2-digit', year: 'numeric' }) : "-";
   const L = (en: string, id: string) => (language === 'id' ? id : en);
 
+  // Audit sheets: PART NO | PART DESCRIPTION | LOCATION NO | LOT/BATCH NO | QTY first, then context columns.
+  // Part no, location and batch are written as text cells (format "@") so leading zeros / long numbers never change.
+  const AUDIT_HEAD = ["PART NO", "PART DESCRIPTION", "LOCATION NO", "LOT/BATCH NO", "QTY"];
+  const buildAuditSheet = (XLSX: any, extraHead: string[], rows: Array<{ productCode: string; productName: string; location: string; batch: string; pcs: number; extra: Array<string | number> }>) => {
+    const aoa: any[][] = [[...AUDIT_HEAD, ...extraHead]];
+    rows.forEach(r => aoa.push([String(r.productCode ?? ""), String(r.productName ?? ""), String(r.location ?? ""), String(r.batch ?? ""), Number(r.pcs) || 0, ...r.extra]));
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    for (let i = 1; i < aoa.length; i++) {
+      for (const c of [0, 2, 3]) {
+        const ref = XLSX.utils.encode_cell({ r: i, c });
+        ws[ref] = { t: "s", v: String(aoa[i][c]), z: "@" };
+      }
+      const q = ws[XLSX.utils.encode_cell({ r: i, c: 4 })];
+      if (q) { q.t = "n"; q.z = "0"; }
+    }
+    const widths = [14, 40, 22, 22, 8, ...extraHead.map(h => Math.max(14, h.length + 2))];
+    ws["!cols"] = widths.map(wch => ({ wch }));
+    ws["!autofilter"] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: Math.max(aoa.length - 1, 0), c: aoa[0].length - 1 } }) };
+    return ws;
+  };
+
   const handleExcelExport = async () => {
     if (!data) return;
     try {
@@ -78,14 +102,17 @@ export default function AnalyticsClient() {
       let hasData = false;
 
       if (exportSections.inbound) {
-        const inboundRows = data.details.inbound.map(item => ({
-          [t('table.col.product_code')]: item.productCode,
-          [t('table.col.product_name')]: item.productName,
-          [t('table.col.total_pcs')]: item.pcs,
-          [t('table.col.total_volume')]: item.liter
-        }));
-        const ws = XLSX.utils.json_to_sheet(inboundRows);
-        XLSX.utils.book_append_sheet(wb, ws, t('analytics.sections.inbound').substring(0, 31));
+        // Inbound: one row per received item, with storage location and batch received
+        const ws = data.details.inboundItems
+          ? buildAuditSheet(XLSX, ["GRN NO", "INBOUND DATE", "CUSTOMER", "LITER"],
+              data.details.inboundItems.map(it => ({ ...it, extra: [it.grnNo, fmtOutboundDate(it.inboundDate), it.customerName, it.liter] })))
+          : XLSX.utils.json_to_sheet(data.details.inbound.map(item => ({
+              [t('table.col.product_code')]: item.productCode,
+              [t('table.col.product_name')]: item.productName,
+              [t('table.col.total_pcs')]: item.pcs,
+              [t('table.col.total_volume')]: item.liter
+            })));
+        XLSX.utils.book_append_sheet(wb, ws, data.details.inboundItems ? L('Inbound Details', 'Detail Inbound') : t('analytics.sections.inbound').substring(0, 31));
         hasData = true;
       }
 
@@ -102,7 +129,14 @@ export default function AnalyticsClient() {
       }
 
       // Outbound per product per delivery, with outbound date + customer address
-      if (exportSections.outboundItems && data.details.outboundItems) {
+      if (exportSections.outboundItems && data.details.outboundBatches) {
+        // Outbound: one row per pick, with the location taken from and the batch shipped
+        const ws = buildAuditSheet(XLSX,
+          ["OUTBOUND DATE", "DO NO", "PICK LIST NO", "DELIVERY TICKET NO", "CUSTOMER", "DELIVER TO", "CUSTOMER ADDRESS", "LITER"],
+          data.details.outboundBatches.map(it => ({ ...it, extra: [fmtOutboundDate(it.outboundDate), it.doNumber, it.pickListNo, it.deliveryTicketNo, it.customerName, it.deliverToName, it.customerAddress, it.liter] })));
+        XLSX.utils.book_append_sheet(wb, ws, L('Outbound Details', 'Detail Outbound'));
+        hasData = true;
+      } else if (exportSections.outboundItems && data.details.outboundItems) {
         const itemRows = data.details.outboundItems.map(item => ({
           [L('Outbound Date', 'Tanggal Keluar')]: fmtOutboundDate(item.outboundDate),
           [t('table.col.do_number')]: item.doNumber,
@@ -122,14 +156,16 @@ export default function AnalyticsClient() {
       }
 
       if (exportSections.stock) {
-        const stockRows = data.details.stock.map(item => ({
-          [t('table.col.product_code')]: item.productCode,
-          [t('table.col.product_name')]: item.productName,
-          [t('table.col.location')]: item.location,
-          [t('table.col.stock_pcs')]: item.pcs,
-          [t('table.col.volume')]: item.liter
-        }));
-        const ws = XLSX.utils.json_to_sheet(stockRows);
+        // Stock: grouped by PART NO + LOCATION NO + LOT/BATCH NO
+        const ws = data.details.stockBatches
+          ? buildAuditSheet(XLSX, ["LITER"], data.details.stockBatches.map(it => ({ ...it, extra: [it.liter] })))
+          : XLSX.utils.json_to_sheet(data.details.stock.map(item => ({
+              [t('table.col.product_code')]: item.productCode,
+              [t('table.col.product_name')]: item.productName,
+              [t('table.col.location')]: item.location,
+              [t('table.col.stock_pcs')]: item.pcs,
+              [t('table.col.volume')]: item.liter
+            })));
         XLSX.utils.book_append_sheet(wb, ws, t('analytics.sections.stock').substring(0, 31));
         hasData = true;
       }
@@ -187,7 +223,7 @@ export default function AnalyticsClient() {
 
       if (!hasData) return;
 
-      const excelBuffer = XLSX.write(wb, { bookType: "xlsx", type: "array" });
+      const excelBuffer = XLSX.write(wb, { bookType: "xlsx", type: "array", bookSST: true });
       const blob = new Blob([excelBuffer], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;charset=UTF-8" });
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
@@ -595,10 +631,10 @@ export default function AnalyticsClient() {
           {/* Checkbox list */}
           <div className="space-y-3 my-4">
             {[
-              { key: "inbound" as const, label: t('analytics.sections.inbound') },
+              { key: "inbound" as const, label: L('Inbound Details (per item: location & batch)', 'Detail Inbound (per item: lokasi & batch)') },
               { key: "outboundProducts" as const, label: t('analytics.sections.outbound_products') },
-              { key: "outboundItems" as const, label: L('Outbound Details (date & customer address per product)', 'Detail Outbound (tanggal & alamat customer per produk)') },
-              { key: "stock" as const, label: t('analytics.sections.stock') },
+              { key: "outboundItems" as const, label: L('Outbound Details (per pick: location, batch, date & address)', 'Detail Outbound (per pengambilan: lokasi, batch, tanggal & alamat)') },
+              { key: "stock" as const, label: L('Warehouse Stock Report (per location & batch)', 'Laporan Stok Gudang (per lokasi & batch)') },
               { key: "delivered" as const, label: t('analytics.sections.delivered') },
               { key: "pending" as const, label: t('analytics.sections.pending') },
               { key: "employeeDeliveries" as const, label: t('analytics.sections.employee_deliveries') },

@@ -380,6 +380,18 @@ export async function GET(request: Request) {
       helperName: (doItem as any).helperName || "-"
     })).sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
+    // Location label used in the Excel export (same format as the Stock sheet and the GRN list)
+    const locationLabel = (pos: any): string => {
+      const rack = pos?.rack;
+      if (!pos || !rack) return "";
+      const rackName = rack.rackCode === 'FLOOR' ? 'Floor' : rack.rackCode;
+      const rowName = String(getDisplayRowNumber(rack.rackCode, pos.rowNumber)).padStart(2, '0');
+      const levelName = String(pos.levelNumber).padStart(2, '0');
+      return `${rackName}${rowName} - Tier ${rack.rackCode}-${rowName}${levelName}`;
+    };
+    // Batch text exactly as stored (never converted to a number); empty when none was recorded
+    const batchText = (b: unknown): string => (b === null || b === undefined ? "" : String(b));
+
     // Detailed Stock Report
     const stockMap = new Map<string, { productCode: string, productName: string, location: string, pcs: number, liter: number }>();
     stockLedgers.forEach(sl => {
@@ -403,6 +415,112 @@ export async function GET(request: Request) {
       current.liter = roundFloat(current.liter + (sl.quantity * (p.sizeLiter || 0)), 2);
     });
     const stockDetails = Array.from(stockMap.values()).map(item => ({ ...item, liter: roundFloat(item.liter, 2) })).sort((a, b) => b.liter - a.liter);
+
+    // ─── Audit export (Excel): per PART NO + LOCATION NO + LOT/BATCH NO ───────────
+    // Read-only: built from the same data as above, nothing is written to the database.
+
+    // Stock: grouped by product + location + batch (stock as at the end of the period)
+    const stockBatchMap = new Map<string, { productCode: string; productName: string; location: string; batch: string; pcs: number; liter: number }>();
+    stockLedgers.forEach(sl => {
+      const p = sl.product;
+      const pos = sl.palletPosition;
+      const batch = batchText(sl.batchNumber);
+      const key = `${p.id}|${pos.id}|${batch}`;
+      if (!stockBatchMap.has(key)) {
+        stockBatchMap.set(key, { productCode: p.productCode, productName: p.productName, location: locationLabel(pos), batch, pcs: 0, liter: 0 });
+      }
+      const cur = stockBatchMap.get(key)!;
+      cur.pcs += sl.quantity;
+      cur.liter = roundFloat(cur.liter + sl.quantity * (p.sizeLiter || 0), 2);
+    });
+    const stockBatchDetails = Array.from(stockBatchMap.values())
+      .filter(r => r.pcs !== 0)
+      .sort((a, b) => a.productCode.localeCompare(b.productCode) || a.location.localeCompare(b.location) || a.batch.localeCompare(b.batch));
+
+    // Positions and receipts referenced by the inbound movements of this period
+    const positionIds = Array.from(new Set(inboundMovements.map(m => m.palletPositionId).filter((id): id is string => !!id)));
+    const receiptIds = Array.from(new Set(inboundMovements.map(m => m.referenceId).filter((id): id is string => !!id)));
+    const [movementPositions, movementReceipts] = await Promise.all([
+      positionIds.length ? prisma.palletPosition.findMany({ where: { id: { in: positionIds } }, include: { rack: true } }) : Promise.resolve([]),
+      receiptIds.length ? prisma.inboundReceipt.findMany({ where: { id: { in: receiptIds } }, select: { id: true, receiptNumber: true, receivedDate: true, customer: { select: { name: true } } } }) : Promise.resolve([]),
+    ]);
+    const positionById = new Map<string, any>(movementPositions.map((p: any) => [p.id, p]));
+    const receiptById = new Map<string, any>(movementReceipts.map((r: any) => [r.id, r]));
+
+    // Inbound: one row per received item line (storage location + batch received)
+    const inboundItemDetails = inboundMovements.map(m => {
+      const r = m.referenceId ? receiptById.get(m.referenceId) : undefined;
+      return {
+        productCode: m.product?.productCode || "",
+        productName: m.product?.productName || "",
+        location: m.palletPositionId ? locationLabel(positionById.get(m.palletPositionId)) : "",
+        batch: batchText(m.batchNumber),
+        pcs: m.quantity,
+        liter: roundFloat(m.quantity * (m.product?.sizeLiter || 0), 2),
+        inboundDate: r?.receivedDate || m.createdAt,
+        grnNo: r?.receiptNumber || "",
+        customerName: r?.customer?.name || "",
+      };
+    }).sort((a, b) => new Date(b.inboundDate).getTime() - new Date(a.inboundDate).getTime() || a.grnNo.localeCompare(b.grnNo) || a.productCode.localeCompare(b.productCode));
+
+    // Outbound: one row per pick (location the goods were taken from + batch picked)
+    const deliveredIds = deliveredDOs.map(o => o.id);
+    const pickedRows = deliveredIds.length ? await prisma.dOPickingItem.findMany({
+      where: { deliveryOrderId: { in: deliveredIds }, pickedQty: { gt: 0 } },
+      include: { product: true, palletPosition: { include: { rack: true } } },
+    }) : [];
+    const picksByDtItem = new Map<string, typeof pickedRows>();
+    pickedRows.forEach(pi => {
+      const list = picksByDtItem.get(pi.dtItemId) || [];
+      list.push(pi);
+      picksByDtItem.set(pi.dtItemId, list);
+    });
+    const outboundBatchDetails: Array<{
+      productCode: string; productName: string; location: string; batch: string; pcs: number; liter: number;
+      outboundDate: Date; doNumber: string; pickListNo: string; deliveryTicketNo: string; customerName: string; deliverToName: string; customerAddress: string;
+    }> = [];
+    deliveredDOs.forEach(doItem => {
+      const dt: any = doItem.deliveryTicket;
+      const base = {
+        outboundDate: getOutboundDate(doItem),
+        doNumber: doItem.doNumber,
+        pickListNo: dt?.dtNumber || "",
+        deliveryTicketNo: dt?.delnoteNumber || "",
+        customerName: doItem.customer.name,
+        deliverToName: dt?.deliverToName || doItem.customer.name,
+        customerAddress: dt?.deliverToAddress || doItem.destination || "",
+      };
+      (dt?.items || []).forEach((item: any) => {
+        const picks = picksByDtItem.get(item.id) || [];
+        if (picks.length) {
+          picks.forEach(pi => {
+            const p = pi.product || item.product;
+            outboundBatchDetails.push({
+              ...base,
+              productCode: p?.productCode || item.productCode,
+              productName: p?.productName || item.productName || "",
+              location: locationLabel(pi.palletPosition),
+              batch: batchText(pi.batchNumber),
+              pcs: pi.pickedQty,
+              liter: roundFloat(pi.pickedQty * (p?.sizeLiter || 0), 2),
+            });
+          });
+        } else if (item.deliveredQty > 0) {
+          // Older orders without pick records: still listed, location left empty
+          const p = item.product;
+          outboundBatchDetails.push({
+            ...base,
+            productCode: p?.productCode || item.productCode,
+            productName: p?.productName || item.productName || "",
+            location: "",
+            batch: "",
+            pcs: item.deliveredQty,
+            liter: roundFloat(item.deliveredQty * (p?.sizeLiter || 0), 2),
+          });
+        }
+      });
+    });
+    outboundBatchDetails.sort((a, b) => new Date(b.outboundDate).getTime() - new Date(a.outboundDate).getTime() || a.doNumber.localeCompare(b.doNumber) || a.productCode.localeCompare(b.productCode));
 
     // Employee Delivery Performance (Driver vs Helper)
     const employeeDeliveryMap = new Map<string, { employeeName: string; driverDestinationsCount: number; helperDestinationsCount: number; totalDestinationsCount: number }>();
@@ -463,6 +581,9 @@ export async function GET(request: Request) {
         outboundItems: outboundItemDetails,
         pending: pendingDetails,
         stock: stockDetails,
+        stockBatches: stockBatchDetails,
+        inboundItems: inboundItemDetails,
+        outboundBatches: outboundBatchDetails,
         employeeDeliveries
       }
     });
