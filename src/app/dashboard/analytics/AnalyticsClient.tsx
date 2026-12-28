@@ -59,6 +59,7 @@ export default function AnalyticsClient() {
   // Excel export states
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [exportSections, setExportSections] = useState({
+    globalData: true,
     inbound: true,
     outboundProducts: true,
     outboundItems: true,
@@ -100,6 +101,19 @@ export default function AnalyticsClient() {
       const XLSX = await import("xlsx");
       const wb = XLSX.utils.book_new();
       let hasData = false;
+      const alamatAntar = (name?: string, addr?: string) => [name, addr].map(x => (x || "").trim()).filter(Boolean).join(" - ");
+
+      // Global Data: inbound + outbound + stock in one sheet
+      if (exportSections.globalData && data.details.inboundItems && data.details.outboundBatches && data.details.stockBatches) {
+        const rows = [
+          ...data.details.inboundItems.map(it => ({ ...it, extra: ["INBOUND", fmtOutboundDate(it.inboundDate), it.grnNo, "", "", "", it.liter] as Array<string | number> })),
+          ...data.details.outboundBatches.map(it => ({ ...it, extra: ["OUTBOUND", fmtOutboundDate(it.outboundDate), it.doNumber, it.pickListNo, it.deliveryTicketNo, alamatAntar(it.deliverToName, it.customerAddress), it.liter] as Array<string | number> })),
+          ...data.details.stockBatches.map(it => ({ ...it, extra: ["STOCK", "", "", "", "", "", it.liter] as Array<string | number> })),
+        ];
+        const ws = buildAuditSheet(XLSX, ["TYPE", "DATE", "REFERENCE NO (GRN / DO)", "PICK LIST NO", "DELIVERY TICKET NO", "ALAMAT ANTAR", "LITER"], rows);
+        XLSX.utils.book_append_sheet(wb, ws, "Global Data");
+        hasData = true;
+      }
 
       if (exportSections.inbound) {
         // Inbound: one row per received item, with storage location and batch received
@@ -132,8 +146,8 @@ export default function AnalyticsClient() {
       if (exportSections.outboundItems && data.details.outboundBatches) {
         // Outbound: one row per pick, with the location taken from and the batch shipped
         const ws = buildAuditSheet(XLSX,
-          ["OUTBOUND DATE", "DO NO", "PICK LIST NO", "DELIVERY TICKET NO", "CUSTOMER", "DELIVER TO", "CUSTOMER ADDRESS", "LITER"],
-          data.details.outboundBatches.map(it => ({ ...it, extra: [fmtOutboundDate(it.outboundDate), it.doNumber, it.pickListNo, it.deliveryTicketNo, it.customerName, it.deliverToName, it.customerAddress, it.liter] })));
+          ["OUTBOUND DATE", "DO NO", "PICK LIST NO", "DELIVERY TICKET NO", "ALAMAT ANTAR", "LITER"],
+          data.details.outboundBatches.map(it => ({ ...it, extra: [fmtOutboundDate(it.outboundDate), it.doNumber, it.pickListNo, it.deliveryTicketNo, alamatAntar(it.deliverToName, it.customerAddress), it.liter] })));
         XLSX.utils.book_append_sheet(wb, ws, L('Outbound Details', 'Detail Outbound'));
         hasData = true;
       } else if (exportSections.outboundItems && data.details.outboundItems) {
@@ -229,7 +243,7 @@ export default function AnalyticsClient() {
       const link = document.createElement("a");
       link.href = url;
       const dateStr = new Date().toISOString().split('T')[0];
-      link.setAttribute("download", `analytics_report_${period}_${dateStr}.xlsx`);
+      link.setAttribute("download", `Global Data ${period} ${dateStr}.xlsx`);
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
@@ -615,13 +629,13 @@ export default function AnalyticsClient() {
           {/* Quick actions */}
           <div className="flex items-center gap-2 my-2">
             <button
-              onClick={() => setExportSections({ inbound: true, outboundProducts: true, outboundItems: true, stock: true, delivered: true, pending: true, employeeDeliveries: true })}
+              onClick={() => setExportSections({ globalData: true, inbound: true, outboundProducts: true, outboundItems: true, stock: true, delivered: true, pending: true, employeeDeliveries: true })}
               className="text-xs font-semibold px-2.5 py-1.5 rounded bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-700 transition-colors cursor-pointer"
             >
               {t('analytics.select_all')}
             </button>
             <button
-              onClick={() => setExportSections({ inbound: false, outboundProducts: false, outboundItems: false, stock: false, delivered: false, pending: false, employeeDeliveries: false })}
+              onClick={() => setExportSections({ globalData: false, inbound: false, outboundProducts: false, outboundItems: false, stock: false, delivered: false, pending: false, employeeDeliveries: false })}
               className="text-xs font-semibold px-2.5 py-1.5 rounded bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-700 transition-colors cursor-pointer"
             >
               {t('analytics.clear_all')}
@@ -631,6 +645,7 @@ export default function AnalyticsClient() {
           {/* Checkbox list */}
           <div className="space-y-3 my-4">
             {[
+              { key: "globalData" as const, label: L('Global Data (inbound + outbound + stock in one sheet)', 'Global Data (inbound + outbound + stok dalam 1 sheet)') },
               { key: "inbound" as const, label: L('Inbound Details (per item: location & batch)', 'Detail Inbound (per item: lokasi & batch)') },
               { key: "outboundProducts" as const, label: t('analytics.sections.outbound_products') },
               { key: "outboundItems" as const, label: L('Outbound Details (per pick: location, batch, date & address)', 'Detail Outbound (per pengambilan: lokasi, batch, tanggal & alamat)') },
